@@ -138,10 +138,6 @@ export default async function InvoicePage({ params }: { params: Promise<{ id: st
                                     <span className="text-gray-500">Konto.nr</span>
                                     <span className="font-mono font-bold text-gray-900">1229.02.11946</span>
                                 </div>
-                                <div className="flex justify-between">
-                                    <span className="text-gray-500">VIPPS</span>
-                                    <span className="font-mono font-bold text-gray-900">+47 95180534 (Trym)</span>
-                                </div>
                                 <div className="border-t border-gray-200 pt-3 mt-2">
                                     <span className="text-gray-500 block text-xs uppercase tracking-wider mb-1">Melding</span>
                                     <span className="font-mono text-xs text-indigo-600 font-bold block bg-white px-3 py-2 rounded-lg border border-indigo-100 break-words">
