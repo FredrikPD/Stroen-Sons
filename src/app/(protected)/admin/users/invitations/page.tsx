@@ -1,3 +1,4 @@
+import { db } from "@/server/db";
 import { ensureRole } from "@/server/auth/ensureRole";
 import { Role } from "@prisma/client";
 import { getInvitations } from "@/server/actions/invitations";
@@ -9,6 +10,7 @@ export const metadata = {
 
 export default async function InvitationsPage() {
     await ensureRole([Role.ADMIN]);
+    const availableRoles = await db.userRole.findMany({ orderBy: { name: 'asc' } });
 
     let invitationsData: any[] = [];
     let errorData: string | undefined = undefined;
@@ -30,6 +32,7 @@ export default async function InvitationsPage() {
             <InvitationsClientPage
                 initialInvitations={invitationsData}
                 initialError={errorData}
+                availableRoles={availableRoles}
             />
         </>
     );

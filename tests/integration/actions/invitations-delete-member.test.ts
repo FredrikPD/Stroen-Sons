@@ -6,7 +6,7 @@ import { loginAsAdmin, loginAsMember, logout, ensureRoleMock } from "../../helpe
 import { clerkClient } from "@clerk/nextjs/server";
 import { revalidatePath } from "next/cache";
 
-import { getInvitations, revokeInvitation } from "@/server/actions/invitations";
+import { getInvitations, resendInvitation, revokeInvitation } from "@/server/actions/invitations";
 import { inviteMember } from "@/server/actions/invite-member";
 import { deleteMember } from "@/server/actions/delete-member";
 
@@ -133,6 +133,126 @@ describe("getInvitations", () => {
         });
         const res = await getInvitations();
         expect(res).toEqual({ success: false, error: "Kunne ikke hente invitasjoner." });
+    });
+
+    it("adds expired invitations only for people still waiting, newest per email", async () => {
+        loginAsAdmin();
+        const byStatus: Record<string, unknown[]> = {
+            pending: [clerkInvitation({ id: "inv_p", emailAddress: "reinvited@example.com" })],
+            expired: [
+                clerkInvitation({ id: "inv_old", emailAddress: "waiting@example.com", status: "expired", createdAt: 100 }),
+                clerkInvitation({ id: "inv_new", emailAddress: "Waiting@example.com", status: "expired", createdAt: 200 }),
+                clerkInvitation({ id: "inv_re", emailAddress: "reinvited@example.com", status: "expired" }),
+                clerkInvitation({ id: "inv_joined", emailAddress: "joined@example.com", status: "expired" })
+            ]
+        };
+        const client = stubClerkClient({
+            invitations: {
+                getInvitationList: vi.fn(async ({ status }: { status: string }) => ({ data: byStatus[status], totalCount: 0 }))
+            }
+        });
+        prismaMock.member.findMany.mockResolvedValue([{ email: "waiting@example.com" }] as never);
+
+        const res = await getInvitations();
+
+        expect(client.invitations.getInvitationList).toHaveBeenCalledWith({ status: "expired", limit: 500 });
+        expect(prismaMock.member.findMany).toHaveBeenCalledWith({
+            where: {
+                email: { in: ["waiting@example.com", "waiting@example.com", "joined@example.com"] },
+                status: "PENDING",
+                clerkId: null,
+                deletedAt: null
+            },
+            select: { email: true }
+        });
+        expect(res.invitations?.map(i => [i.id, i.status])).toEqual([
+            ["inv_p", "pending"],
+            ["inv_new", "expired"]
+        ]);
+    });
+});
+
+// ---------------------------------------------------------------------------
+// resendInvitation
+// ---------------------------------------------------------------------------
+describe("resendInvitation", () => {
+    const expiredList = () =>
+        vi.fn(async ({ status }: { status: string }) => ({
+            data: status === "expired"
+                ? [clerkInvitation({ id: "inv_exp", emailAddress: "Waiting@example.com", status: "expired" })]
+                : [],
+            totalCount: 0
+        }));
+
+    beforeEach(() => {
+        loginAsAdmin();
+        prismaMock.member.findUnique.mockResolvedValue(
+            makeMember({ email: "waiting@example.com", status: "PENDING", clerkId: null, role: "MODERATOR", userRoleId: "role_mod" }) as never
+        );
+    });
+
+    it("creates a new invitation with the member's current role and revalidates", async () => {
+        const client = stubClerkClient({ invitations: { getInvitationList: expiredList() } });
+
+        const res = await resendInvitation("inv_exp");
+
+        expect(res).toEqual({ success: true });
+        expect(client.invitations.getInvitationList).toHaveBeenCalledWith({ status: "expired", query: "inv_exp" });
+        expect(prismaMock.member.findUnique).toHaveBeenCalledWith({ where: { email: "waiting@example.com" } });
+        expect(client.invitations.createInvitation).toHaveBeenCalledWith({
+            emailAddress: "waiting@example.com",
+            publicMetadata: { role: "MODERATOR", roleId: "role_mod", source: "admin_invite" },
+            ignoreExisting: true
+        });
+        expect(prismaMock.member.create).not.toHaveBeenCalled();
+        expect(revalidatePathMock).toHaveBeenCalledWith("/admin/users/invitations");
+    });
+
+    it("refuses when the invitation is not an expired one", async () => {
+        const client = stubClerkClient();
+
+        const res = await resendInvitation("inv_pending");
+
+        expect(res).toEqual({ success: false, error: "Fant ingen utløpt invitasjon å sende på nytt." });
+        expect(client.invitations.createInvitation).not.toHaveBeenCalled();
+    });
+
+    it("refuses when the person has already signed up", async () => {
+        prismaMock.member.findUnique.mockResolvedValue(
+            makeMember({ email: "waiting@example.com", status: "ACTIVE" }) as never
+        );
+        const client = stubClerkClient({ invitations: { getInvitationList: expiredList() } });
+
+        const res = await resendInvitation("inv_exp");
+
+        expect(res.success).toBe(false);
+        expect(client.invitations.createInvitation).not.toHaveBeenCalled();
+    });
+
+    it("refuses when a valid invitation already exists for the email", async () => {
+        const client = stubClerkClient({
+            invitations: {
+                getInvitationList: vi.fn(async ({ status }: { status: string }) => ({
+                    data: [clerkInvitation({ id: `inv_${status}`, emailAddress: "waiting@example.com", status })],
+                    totalCount: 1
+                }))
+            }
+        });
+
+        const res = await resendInvitation("inv_expired");
+
+        expect(res).toEqual({ success: false, error: "Personen har allerede en gyldig invitasjon." });
+        expect(client.invitations.createInvitation).not.toHaveBeenCalled();
+    });
+
+    it("fails (caught) for a non-admin caller", async () => {
+        logout(); // ensureRole rejects
+        const client = stubClerkClient({ invitations: { getInvitationList: expiredList() } });
+
+        const res = await resendInvitation("inv_exp");
+
+        expect(res).toEqual({ success: false, error: "Kunne ikke sende invitasjonen på nytt." });
+        expect(client.invitations.createInvitation).not.toHaveBeenCalled();
     });
 });
 

@@ -6,16 +6,18 @@ import { useRouter } from "next/navigation";
 import { Role } from "@prisma/client";
 import { useModal } from "@/components/providers/ModalContext";
 import { ActionInfo } from "@/components/ui/ActionInfo";
-import { revokeInvitation, type Invitation } from "@/server/actions/invitations";
+import { resendInvitation, revokeInvitation, type Invitation } from "@/server/actions/invitations";
 import { inviteMember } from "@/server/actions/invite-member"; // We can reuse the action, but might need a form
 import { SERIF, AdminPageHeader, btnPrimary, btnSecondary, card, label, input } from "@/components/admin/ui";
 
 interface Props {
     initialInvitations: Invitation[];
     initialError?: string;
+    availableRoles: { id: string; name: string }[];
 }
 
-export default function InvitationsClientPage({ initialInvitations, initialError }: Props) {
+export default function InvitationsClientPage({ initialInvitations, initialError, availableRoles }: Props) {
+    const defaultRoleId = availableRoles.find(r => r.name === "Member")?.id || "";
     const [invitations, setInvitations] = useState<Invitation[]>(initialInvitations);
     const [loadingId, setLoadingId] = useState<string | null>(null);
 
@@ -31,7 +33,7 @@ export default function InvitationsClientPage({ initialInvitations, initialError
         firstName: "",
         lastName: "",
         email: "",
-        role: "MEMBER",
+        roleId: defaultRoleId,
         membershipType: "STANDARD"
     });
     const [inviteLoading, setInviteLoading] = useState(false);
@@ -59,6 +61,29 @@ export default function InvitationsClientPage({ initialInvitations, initialError
         setLoadingId(null);
     };
 
+    const handleResend = async (inv: Invitation) => {
+        const confirmed = await openConfirm({
+            title: "Send invitasjon på nytt",
+            message: `Registreringslenken til ${inv.email} har utløpt uten at personen har registrert seg.\n\n• Personen får en ny e-post med en ny registreringslenke, gyldig i 30 dager.\n• Det ventende medlemmet beholdes med samme rolle og medlemskapstype som i dag.\n• Den gamle lenken forblir ugyldig.`,
+            type: "info",
+            confirmText: "Send på nytt",
+            cancelText: "Avbryt"
+        });
+
+        if (!confirmed) return;
+
+        setLoadingId(inv.id);
+        const res = await resendInvitation(inv.id);
+
+        if (res.success) {
+            await openAlert({ title: "Suksess", message: `Ny invitasjon sendt til ${inv.email}.`, type: "success" });
+            router.refresh();
+        } else {
+            openAlert({ title: "Feil", message: res.error || "Noe gikk galt.", type: "error" });
+        }
+        setLoadingId(null);
+    };
+
     const handleInviteSubmit = async (e: React.FormEvent) => {
         e.preventDefault();
         setInviteLoading(true);
@@ -67,7 +92,7 @@ export default function InvitationsClientPage({ initialInvitations, initialError
         formData.append("firstName", inviteForm.firstName);
         formData.append("lastName", inviteForm.lastName);
         formData.append("email", inviteForm.email);
-        formData.append("role", inviteForm.role);
+        formData.append("roleId", inviteForm.roleId);
         formData.append("membershipType", inviteForm.membershipType);
 
         // We are calling the server action directly here, mimicking useFormState but manually handling result
@@ -79,7 +104,7 @@ export default function InvitationsClientPage({ initialInvitations, initialError
         } else {
             await openAlert({ title: "Suksess", message: res.message || "Invitasjon sendt!", type: "success" });
             setShowInviteModal(false);
-            setInviteForm({ firstName: "", lastName: "", email: "", role: "MEMBER", membershipType: "STANDARD" });
+            setInviteForm({ firstName: "", lastName: "", email: "", roleId: defaultRoleId, membershipType: "STANDARD" });
             router.refresh(); // Refresh to potentially show new invite if Clerk returns it immediately
         }
         setInviteLoading(false);
@@ -136,21 +161,37 @@ export default function InvitationsClientPage({ initialInvitations, initialError
                                             </span>
                                         </td>
                                         <td className="px-6 py-4 min-w-[140px]">
-                                            <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium bg-amber-100 text-amber-800 whitespace-nowrap">
-                                                {inv.status}
-                                            </span>
+                                            {inv.status === "expired" ? (
+                                                <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium bg-red-100 text-red-800 whitespace-nowrap">
+                                                    Utløpt
+                                                </span>
+                                            ) : (
+                                                <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium bg-amber-100 text-amber-800 whitespace-nowrap">
+                                                    {inv.status}
+                                                </span>
+                                            )}
                                         </td>
                                         <td className="px-6 py-4 min-w-[150px] text-sm text-gray-500 whitespace-nowrap tabular-nums">
                                             {new Date(inv.createdAt).toLocaleDateString()}
                                         </td>
                                         <td className="px-6 py-4 min-w-[170px] text-right">
-                                            <button
-                                                onClick={() => handleRevoke(inv)}
-                                                disabled={loadingId === inv.id}
-                                                className="text-red-600 hover:text-red-800 text-sm font-medium disabled:opacity-50 whitespace-nowrap"
-                                            >
-                                                {loadingId === inv.id ? "Working..." : "Trekk tilbake"}
-                                            </button>
+                                            {inv.status === "expired" ? (
+                                                <button
+                                                    onClick={() => handleResend(inv)}
+                                                    disabled={loadingId === inv.id}
+                                                    className="text-gray-900 hover:text-black text-sm font-medium disabled:opacity-50 whitespace-nowrap"
+                                                >
+                                                    {loadingId === inv.id ? "Sender..." : "Send på nytt"}
+                                                </button>
+                                            ) : (
+                                                <button
+                                                    onClick={() => handleRevoke(inv)}
+                                                    disabled={loadingId === inv.id}
+                                                    className="text-red-600 hover:text-red-800 text-sm font-medium disabled:opacity-50 whitespace-nowrap"
+                                                >
+                                                    {loadingId === inv.id ? "Working..." : "Trekk tilbake"}
+                                                </button>
+                                            )}
                                         </td>
                                     </tr>
                                 ))
@@ -210,13 +251,15 @@ export default function InvitationsClientPage({ initialInvitations, initialError
                                 <div>
                                     <label className={label}>Rolle</label>
                                     <select
-                                        value={inviteForm.role}
-                                        onChange={e => setInviteForm({ ...inviteForm, role: e.target.value })}
+                                        required
+                                        value={inviteForm.roleId}
+                                        onChange={e => setInviteForm({ ...inviteForm, roleId: e.target.value })}
                                         className={input}
                                     >
-                                        <option value="MEMBER">Medlem</option>
-                                        <option value="MODERATOR">Moderator</option>
-                                        <option value="ADMIN">Administrator</option>
+                                        <option value="" disabled>Velg rolle...</option>
+                                        {availableRoles.map(role => (
+                                            <option key={role.id} value={role.id}>{role.name}</option>
+                                        ))}
                                     </select>
                                 </div>
                                 <div>
